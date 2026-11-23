@@ -31,26 +31,28 @@ export default function HomePage() {
 
   const [loading, setLoading] = useState(true);
 
+
   useEffect(() => {
+    let cancelled = false;
+
     async function loadDashboard() {
+      const startTime = performance.now();
+
       try {
-        /* =====================================================
-           Active Projects
-        ===================================================== */
+        // =====================================================
+        // 1. Today's Date
+        // =====================================================
+
+        const today = getTodayDate();
+
+        // =====================================================
+        // 2. Prepare Queries
+        // =====================================================
 
         const projectsQuery = query(
           collection(db, "projects"),
           where("status", "==", "Active")
         );
-
-        const projectsSnapshot =
-          await getCountFromServer(
-            projectsQuery
-          );
-
-        /* =====================================================
-           Purchase Orders
-        ===================================================== */
 
         const purchaseOrderQuery = query(
           collection(db, "purchaseOrders"),
@@ -61,15 +63,6 @@ export default function HomePage() {
           ])
         );
 
-        const poSnapshot =
-          await getCountFromServer(
-            purchaseOrderQuery
-          );
-
-        /* =====================================================
-           Invoices
-        ===================================================== */
-
         const invoiceQuery = query(
           collection(db, "invoices"),
           where("status", "in", [
@@ -78,171 +71,147 @@ export default function HomePage() {
           ])
         );
 
-        const invoiceSnapshot =
-          await getDocs(invoiceQuery);
+        const todayQuotesQuery = query(
+          collection(db, "quote"),
+          where("dueDate", "==", today)
+        );
 
-        /* =====================================================
-           Calculate Outstanding Amount
-        ===================================================== */
+        const todayInvoicesQuery = query(
+          collection(db, "invoices"),
+          where("status", "in", [
+            "Issued",
+            "Overdue",
+          ]),
+          where("dueDate", "==", today)
+        );
+
+        const todayBillsQuery = query(
+          collection(db, "bills"),
+          where("dueDate", "==", today)
+        );
+
+        const todayPurchaseOrdersQuery = query(
+          collection(db, "purchaseOrders"),
+          where("deliveryDate", "==", today)
+        );
+
+        // =====================================================
+        // 3. Execute Queries Concurrently
+        // =====================================================
+
+        const queryStart = performance.now();
+
+        const [
+          projectsSnapshot,
+          poSnapshot,
+          invoiceSnapshot,
+          quoteSnapshot,
+          todayInvoiceSnapshot,
+          billSnapshot,
+          todayPurchaseOrdersSnapshot,
+        ] = await Promise.all([
+          getCountFromServer(projectsQuery),
+          getCountFromServer(purchaseOrderQuery),
+          getDocs(invoiceQuery),
+          getDocs(todayQuotesQuery),
+          getDocs(todayInvoicesQuery),
+          getDocs(todayBillsQuery),
+          getDocs(todayPurchaseOrdersQuery),
+        ]);
+
+        const queryEnd = performance.now();
+
+        if (cancelled) return;
+
+        // =====================================================
+        // 4. Calculate Outstanding Amount
+        // =====================================================
 
         let totalReceivable = 0;
 
         invoiceSnapshot.forEach((doc) => {
           const data = doc.data();
 
-          totalReceivable += Number(
-            data.total ?? 0
-          );
+          totalReceivable += Number(data.total ?? 0);
         });
 
-        /* =====================================================
-           Attention - Today's Date
-        ===================================================== */
+        // =====================================================
+        // 5. Format Attention Data
+        // =====================================================
 
-        const today = getTodayDate();
+        const quotes = quoteSnapshot.docs.map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+          dueToday: true,
+        }));
 
-        /* =====================================================
-           Attention - Quotes
-        ===================================================== */
+        const invoices = todayInvoiceSnapshot.docs.map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+        }));
 
-        const quoteSnapshot = await getDocs(
-          collection(db, "quote")
+        const bills = billSnapshot.docs.map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+        }));
+
+        const purchaseOrders = todayPurchaseOrdersSnapshot.docs.map(
+          (doc) => ({
+            id: doc.id,
+            ...doc.data(),
+          })
         );
 
-        const quotes = [];
+        // =====================================================
+        // 6. Update Dashboard
+        // =====================================================
 
-        quoteSnapshot.forEach((doc) => {
-          const data = doc.data();
+        setProjects(projectsSnapshot.data().count);
 
-          const dueToday =
-            isSameDate(data.dueDate, today);
+        setPurchaseOrders(poSnapshot.data().count);
 
-          if (dueToday) {
-            quotes.push({
-              id: doc.id,
-              ...data,
-              dueToday,
-            });
-          }
-        });
+        setOutstandingInvoices(invoiceSnapshot.size);
+
+        setReceivableAmount(totalReceivable);
 
         setAttentionQuotes(quotes);
-
-        /* =====================================================
-           Attention - Invoices
-        ===================================================== */
-
-        const invoices = [];
-
-        invoiceSnapshot.forEach((doc) => {
-          const data = doc.data();
-
-          if (
-            isSameDate(
-              data.dueDate,
-              today
-            )
-          ) {
-            invoices.push({
-              id: doc.id,
-              ...data,
-            });
-          }
-        });
-
         setAttentionInvoices(invoices);
+        setAttentionBills(bills);
+        setAttentionPurchaseOrders(purchaseOrders);
 
+        // =====================================================
+        // 7. Performance Diagnostics
+        // =====================================================
 
-        /* =====================================================
-           Attention - Bills
-        ===================================================== */
-
-        const billSnapshot = await getDocs(
-          collection(db, "bills")
-        );
-
-        const bills = [];
-
-        billSnapshot.forEach((doc) => {
-          const data = doc.data();
-
-          if (isSameDate(data.dueDate, today)) {
-            bills.push({
-              id: doc.id,
-              ...data,
-            });
-          }
+        console.table({
+          queryDuration: `${(queryEnd - queryStart).toFixed(0)} ms`,
+          totalDuration: `${(performance.now() - startTime).toFixed(0)} ms`,
+          projects: projectsSnapshot.data().count,
+          purchaseOrders: poSnapshot.data().count,
+          invoices: invoiceSnapshot.size,
+          todayQuotes: quotes.length,
+          todayInvoices: invoices.length,
+          todayBills: bills.length,
+          todayPurchaseOrders: purchaseOrders.length,
         });
 
-        setAttentionBills(bills);
-
-
-        /* =====================================================
-           Attention - Purchase Orders
-        ===================================================== */
-
-        const allPurchaseOrdersSnapshot =
-          await getDocs(
-            collection(
-              db,
-              "purchaseOrders"
-            )
-          );
-
-        const purchaseOrders = [];
-
-        allPurchaseOrdersSnapshot.forEach(
-          (doc) => {
-            const data = doc.data();
-
-            if (
-              isSameDate(
-                data.deliveryDate,
-                today
-              )
-            ) {
-              purchaseOrders.push({
-                id: doc.id,
-                ...data,
-              });
-            }
-          }
-        );
-
-        setAttentionPurchaseOrders(
-          purchaseOrders
-        );
-
-        /* =====================================================
-           Set Dashboard Values
-        ===================================================== */
-
-        setProjects(
-          projectsSnapshot.data().count
-        );
-
-        setPurchaseOrders(
-          poSnapshot.data().count
-        );
-
-        setOutstandingInvoices(
-          invoiceSnapshot.size
-        );
-
-        setReceivableAmount(
-          totalReceivable
-        );
       } catch (error) {
         console.error(
           "Failed to load dashboard:",
           error
         );
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
 
     loadDashboard();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const attentionCount =
