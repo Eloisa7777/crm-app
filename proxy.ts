@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getFirebaseAdminServices } from "@/lib/firebaseAdmin";
 
 // ============================================================
-// 1. Public routes
+// 1. Public Routes
 // ============================================================
 
 const PUBLIC_PATHS = [
@@ -14,87 +14,45 @@ const PUBLIC_PATHS = [
 ];
 
 // ============================================================
-// 2. CRM page permissions
-//
-// Firestore roles/{roleId}.permissions
+// 2. Valid CRM Roles
 // ============================================================
 
-const PAGE_PERMISSIONS = [
-    {
-    paths: ["/projectlist.html"],
-    permission: "quote",
-    fallback: "/login",
-  },
-  {
-    paths: ["/upcoming.html"],
-    permission: "upcoming",
-    fallback: "/login",
-  },
-  {
-    paths: ["/"],
-    permission: "dashboard",
-    fallback: "/login",
-  },
-  {
-    paths: ["/quote"],
-    permission: "quote",
-    fallback: "/login",
-  },
-  {
-    paths: ["/projects"],
-    permission: "projects",
-    fallback: "/login",
-  },
-  {
-    paths: ["/purchase-orders"],
-    permission: "purchaseOrders",
-    fallback: "/login",
-  },
-  {
-    paths: ["/suppliers"],
-    permission: "suppliers",
-    fallback: "/login",
-  },
-  {
-    paths: ["/subcontractors"],
-    permission: "subcontractors",
-    fallback: "/login",
-  },
-  {
-    paths: ["/bills"],
-    permission: "bills",
-    fallback: "/login",
-  },
-  {
-    paths: ["/clients"],
-    permission: "clients",
-    fallback: "/login",
-  },
-    {
-    paths: ["/invoices"],
-    permission: "invoices",
-    fallback: "/login",
-  },
-  {
-    paths: ["/sub-invoices"],
-    permission: "subInvoices",
-    fallback: "/login",
-  },
-  {
-    paths: ["/settings"],
-    permission: "settings",
-    fallback: "/login",
-  },
+const VALID_ROLES = [
+  "admin",
+  "yjpo",
+  "yjest",
+  "subsup",
+  "general",
 ];
 
 // ============================================================
-// 3. Session Cookie
+// 3. Page Permissions
+// ============================================================
+
+const PAGE_PERMISSIONS = [
+  { paths: ["/projectlist.html"], permission: "quote", fallback: "/login" },
+  { paths: ["/upcoming.html"], permission: "upcoming", fallback: "/login" },
+  { paths: ["/"], permission: "dashboard", fallback: "/login" },
+  { paths: ["/quote"], permission: "quote", fallback: "/login" },
+  { paths: ["/projects"], permission: "projects", fallback: "/login" },
+  { paths: ["/purchase-orders"], permission: "purchaseOrders", fallback: "/login" },
+  { paths: ["/suppliers"], permission: "suppliers", fallback: "/login" },
+  { paths: ["/subcontractors"], permission: "subcontractors", fallback: "/login" },
+  { paths: ["/bills"], permission: "bills", fallback: "/login" },
+  { paths: ["/clients"], permission: "clients", fallback: "/login" },
+  { paths: ["/invoices"], permission: "invoices", fallback: "/login" },
+  { paths: ["/sub-invoices"], permission: "subInvoices", fallback: "/login" },
+  { paths: ["/settings"], permission: "settings", fallback: "/login" },
+];
+
+// ============================================================
+// 4. Session Configuration
 // ============================================================
 
 const SESSION_COOKIE_NAME = "yj_session";
 
 // ============================================================
-// 4. Helpers
+// 5. Helpers
 // ============================================================
 
 function matchesPath(
@@ -104,7 +62,7 @@ function matchesPath(
   return allowedPaths.some(
     (path) =>
       pathname === path ||
-      pathname.startsWith(`${path}/`)
+      (path !== "/" && pathname.startsWith(`${path}/`))
   );
 }
 
@@ -112,12 +70,15 @@ function isPublicPath(pathname: string) {
   return matchesPath(pathname, PUBLIC_PATHS);
 }
 
+// ------------------------------------------------------------
+// Redirect to Login
+// ------------------------------------------------------------
+
 function redirectToLogin(request: NextRequest) {
   const response = NextResponse.redirect(
     new URL("/login", request.url)
   );
 
-  // Clear invalid session cookie.
   response.cookies.set({
     name: SESSION_COOKIE_NAME,
     value: "",
@@ -130,6 +91,10 @@ function redirectToLogin(request: NextRequest) {
 
   return response;
 }
+
+// ------------------------------------------------------------
+// API Unauthorized Response
+// ------------------------------------------------------------
 
 function unauthorizedApi(
   message: string,
@@ -144,15 +109,37 @@ function unauthorizedApi(
   );
 }
 
+// ------------------------------------------------------------
+// Pass Verified Identity to Downstream Request
+// ------------------------------------------------------------
+
+function nextWithAuth(
+  request: NextRequest,
+  uid: string,
+  roleId: string
+) {
+  const requestHeaders = new Headers(request.headers);
+
+  // Always overwrite client-supplied values.
+  requestHeaders.set("x-crm-uid", uid);
+  requestHeaders.set("x-crm-role-id", roleId);
+
+  return NextResponse.next({
+    request: {
+      headers: requestHeaders,
+    },
+  });
+}
+
 // ============================================================
-// 5. Main Proxy
+// 6. Main Proxy
 // ============================================================
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // ----------------------------------------------------------
-  // 5.1 Public routes
+  // 6.1 Public Routes
   // ----------------------------------------------------------
 
   if (isPublicPath(pathname)) {
@@ -162,7 +149,7 @@ export async function proxy(request: NextRequest) {
   const isApi = pathname.startsWith("/api/");
 
   // ----------------------------------------------------------
-  // 5.2 Read Firebase Session Cookie
+  // 6.2 Read Session Cookie
   // ----------------------------------------------------------
 
   const sessionCookie =
@@ -170,7 +157,10 @@ export async function proxy(request: NextRequest) {
 
   if (!sessionCookie) {
     if (isApi) {
-      return unauthorizedApi("AUTHENTICATION_REQUIRED", 401);
+      return unauthorizedApi(
+        "AUTHENTICATION_REQUIRED",
+        401
+      );
     }
 
     return redirectToLogin(request);
@@ -178,13 +168,14 @@ export async function proxy(request: NextRequest) {
 
   try {
     // --------------------------------------------------------
-    // 5.3 Initialize Firebase Admin
+    // 6.3 Initialize Firebase Admin
     // --------------------------------------------------------
 
-const { adminAuth, adminDb } = await getFirebaseAdminServices();
+    const { adminAuth, adminDb } =
+      await getFirebaseAdminServices();
 
     // --------------------------------------------------------
-    // 5.4 Verify Firebase Session Cookie
+    // 6.4 Verify Firebase Session
     // --------------------------------------------------------
 
     const decodedToken =
@@ -204,10 +195,7 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     }
 
     // --------------------------------------------------------
-    // 5.5 Read Firestore User
-    //
-    // Collection: users
-    // Document: Firebase UID
+    // 6.5 Read User
     // --------------------------------------------------------
 
     const userSnapshot = await adminDb
@@ -226,10 +214,7 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     const userData = userSnapshot.data() || {};
 
     // --------------------------------------------------------
-    // 5.6 Check User Active Status
-    //
-    // Actual field: Active
-    // Actual type: Boolean
+    // 6.6 Check User Active
     // --------------------------------------------------------
 
     if (userData.Active !== true) {
@@ -241,31 +226,24 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     }
 
     // --------------------------------------------------------
-    // 5.7 Get Role ID
-    //
-    // Actual field: roleId
-    // Example: admin
+    // 6.7 Validate Role ID
     // --------------------------------------------------------
 
     const roleId = userData.roleId;
 
     if (
       typeof roleId !== "string" ||
-      !roleId.trim()
+      !VALID_ROLES.includes(roleId)
     ) {
       if (isApi) {
-        return unauthorizedApi("MISSING_ROLE", 403);
+        return unauthorizedApi("INVALID_ROLE", 403);
       }
 
       return redirectToLogin(request);
     }
 
     // --------------------------------------------------------
-    // 5.8 Read Firestore Role
-    //
-    // Collection: roles
-    // Document: roleId
-    // Example: roles/admin
+    // 6.8 Read Role
     // --------------------------------------------------------
 
     const roleSnapshot = await adminDb
@@ -284,7 +262,7 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     const roleData = roleSnapshot.data() || {};
 
     // --------------------------------------------------------
-    // 5.9 Validate Role Name
+    // 6.9 Validate Role
     // --------------------------------------------------------
 
     if (
@@ -300,69 +278,54 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     }
 
     // --------------------------------------------------------
-    // 5.10 Read Firestore Permissions
-    //
-    // Actual structure:
-    //
-    // permissions: {
-    //   dashboard: true,
-    //   clients: true,
-    //   purchaseOrders: true,
-    //   quote: true,
-    //   settings: true,
-    //   subInvoices: true,
-    //   subcontractors: true,
-    //   suppliers: true
-    // }
+    // 6.10 Check Role Active Status
     // --------------------------------------------------------
+
+    if (roleData.active === false) {
+      if (isApi) {
+        return unauthorizedApi("ROLE_DISABLED", 403);
+      }
+
+      return redirectToLogin(request);
+    }
 
     const permissions = roleData.permissions || {};
 
     // --------------------------------------------------------
-    // 5.11 API Routes
+    // 6.11 API Routes
     //
-    // Proxy checks authentication and valid role.
-    // Each API handler must enforce its own permissions.
+    // Proxy verifies authentication and role.
+    // API handlers must still check their own permissions.
     // --------------------------------------------------------
 
     if (isApi) {
-      const requestHeaders = new Headers(request.headers);
-
-      // Pass verified identity to downstream handlers.
-      // These headers are overwritten, not trusted from client.
-      requestHeaders.set("x-crm-uid", uid);
-      requestHeaders.set("x-crm-role-id", roleId);
-
-      return NextResponse.next({
-        request: {
-          headers: requestHeaders,
-        },
-      });
+      return nextWithAuth(request, uid, roleId);
     }
 
     // --------------------------------------------------------
-    // 5.12 Admin Access
-    //
-    // roleId = admin can access all CRM pages.
+    // 6.12 Admin Access
     // --------------------------------------------------------
 
     if (roleId === "admin") {
-      return NextResponse.next();
+      return nextWithAuth(request, uid, roleId);
     }
 
     // --------------------------------------------------------
-    // 5.13 Check Page Permission
+    // 6.13 Find Page Permission
     // --------------------------------------------------------
 
     const pageRule = PAGE_PERMISSIONS.find(
       (rule) => matchesPath(pathname, rule.paths)
     );
 
-    // Unknown routes:
-    // Do not block authenticated routes that are not listed.
+    // Unknown routes remain accessible to authenticated users.
     if (!pageRule) {
-      return NextResponse.next();
+      return nextWithAuth(request, uid, roleId);
     }
+
+    // --------------------------------------------------------
+    // 6.14 Check Permission
+    // --------------------------------------------------------
 
     const hasPermission =
       permissions[pageRule.permission] === true;
@@ -381,10 +344,10 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
     }
 
     // --------------------------------------------------------
-    // 5.14 Access Granted
+    // 6.15 Access Granted
     // --------------------------------------------------------
 
-    return NextResponse.next();
+    return nextWithAuth(request, uid, roleId);
 
   } catch (error) {
     console.error("[Proxy] Authentication/RBAC failed:", {
@@ -403,7 +366,7 @@ const { adminAuth, adminDb } = await getFirebaseAdminServices();
 }
 
 // ============================================================
-// 6. Proxy Matcher
+// 7. Proxy Matcher
 // ============================================================
 
 export const config = {
